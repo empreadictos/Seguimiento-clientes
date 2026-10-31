@@ -75,10 +75,8 @@ def procesar_clientes():
                     # NUEVA LÓGICA DE VISUALIZACIONES IG (v22.0)
                     views = 0
                     try:
-                        # Según el error de Meta, para los videos ahora se exige 'views'
                         if tipo == 'VIDEO':
                             url_views = f"https://graph.facebook.com/v18.0/{post_id}/insights?metric=views&access_token={META_TOKEN}"
-                        # Y para los Carruseles/Imágenes, se exige 'reach' o 'total_interactions' en lugar de 'impressions'
                         else:
                             url_views = f"https://graph.facebook.com/v18.0/{post_id}/insights?metric=reach&access_token={META_TOKEN}"
                             
@@ -151,11 +149,13 @@ def procesar_clientes():
         except Exception as e:
             print(f"❌ Error leyendo Facebook: {str(e)}")
 
-        # 5. GUARDAR EN EXCEL
+        # 5. GUARDAR EN EXCEL (Corregido para insertar en bloque)
         if filas_a_guardar:
-            for fila in filas_a_guardar:
-                hoja.append_row(fila)
-            print(f"✅ Se guardaron {len(filas_a_guardar)} movimientos hoy en '{nombre_pestana}'")
+            try:
+                hoja.append_rows(filas_a_guardar)
+                print(f"✅ Se guardaron {len(filas_a_guardar)} movimientos hoy en '{nombre_pestana}'")
+            except Exception as e:
+                print(f"❌ Error guardando filas en Google Sheets: {str(e)}")
         else:
             print(f"😴 No hubo interacciones nuevas hoy para {cliente}")
 
