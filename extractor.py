@@ -13,11 +13,28 @@ CLIENTES = {
     "Empreadictos": {"ig_id": "17841400527891627", "fb_id": "653238674533202", "sheet": "Empreadictos"}
 }
 
-LIMITE_POSTS = 15
+def obtener_todas_las_paginas(url_inicial):
+    """Recorre todas las páginas de resultados de Meta sin límite de publicaciones."""
+    todos_los_posts = []
+    url_actual = url_inicial
+    while url_actual:
+        try:
+            respuesta = requests.get(url_actual).json()
+            if 'data' in respuesta:
+                todos_los_posts.extend(respuesta['data'])
+            else:
+                if 'error' in respuesta:
+                    print(f"⚠️ Aviso de API Meta: {respuesta['error'].get('message')}")
+                break
+            url_actual = respuesta.get('paging', {}).get('next')
+        except Exception as e:
+            print(f"❌ Error paginando resultados: {str(e)}")
+            break
+    return todos_los_posts
 
 def procesar_clientes():
     fecha_hoy = datetime.now().strftime("%Y-%m-%d")
-    print("Conectando con Google Sheets para memoria histórica...")
+    print("Conectando con Google Sheets para memoria histórica completa...")
     try:
         credenciales_dict = json.loads(GOOGLE_CREDS_JSON)
         gc = gspread.service_account_from_dict(credenciales_dict)
@@ -30,126 +47,157 @@ def procesar_clientes():
         ig_id = datos["ig_id"]
         fb_id = datos["fb_id"]
         nombre_pestana = datos["sheet"]
-        print(f"\n--- Analizando interacciones de {cliente} ---")
+        print(f"\n--- Analizando TODO el historial de {cliente} ---")
         
         try:
             hoja = doc.worksheet(nombre_pestana)
         except gspread.exceptions.WorksheetNotFound:
+            print(f"⚠️ No se encontró la pestaña '{nombre_pestana}'")
             continue
 
         registros = hoja.get_all_values()
         historial_links = {}
         
         if len(registros) == 0:
-            hoja.append_row(["Fecha de Consulta", "Red Social", "Seguidores Totales", "Fecha del Post", "Tipo / Mensaje", "Likes Totales", "Comentarios Totales", "Visualizaciones (Views)", "Interacción Hoy (Incremento)", "Link del Post"])
+            hoja.append_row([
+                "Fecha de Consulta", "Red Social", "Seguidores Totales", 
+                "Fecha del Post", "Tipo / Mensaje", "Likes Totales", 
+                "Comentarios Totales", "Visualizaciones (Views)", 
+                "Interacción Hoy (Incremento)", "Link del Post"
+            ])
         else:
             for fila in registros[1:]:
                 if len(fila) >= 10:
-                    link = fila[9]
+                    link = fila[9].strip()
                     try:
-                        historial_links[link] = {'likes': int(fila[5]), 'comentarios': int(fila[6])}
-                    except ValueError: pass
+                        likes_reg = int(fila[5])
+                        comentarios_reg = int(fila[6])
+                        # Conserva siempre el registro más alto guardado para ese enlace
+                        if link not in historial_links:
+                            historial_links[link] = {'likes': likes_reg, 'comentarios': comentarios_reg}
+                        else:
+                            if likes_reg > historial_links[link]['likes']:
+                                historial_links[link]['likes'] = likes_reg
+                            if comentarios_reg > historial_links[link]['comentarios']:
+                                historial_links[link]['comentarios'] = comentarios_reg
+                    except ValueError:
+                        pass
 
         filas_a_guardar = []
         seguidores_ig, seguidores_fb = 0, 0
         try:
-            res_ig_basic = requests.get(f"https://graph.facebook.com/v18.0/{ig_id}?fields=followers_count&access_token={META_TOKEN}").json()
+            res_ig_basic = requests.get(f"https://graph.facebook.com/v22.0/{ig_id}?fields=followers_count&access_token={META_TOKEN}").json()
             seguidores_ig = res_ig_basic.get('followers_count', 0)
-            res_fb_basic = requests.get(f"https://graph.facebook.com/v18.0/{fb_id}?fields=followers_count&access_token={META_TOKEN}").json()
+            res_fb_basic = requests.get(f"https://graph.facebook.com/v22.0/{fb_id}?fields=followers_count&access_token={META_TOKEN}").json()
             seguidores_fb = res_fb_basic.get('followers_count', 0)
-        except: pass
-
-        # 3. ANALIZAR INSTAGRAM
-        url_ig = f"https://graph.facebook.com/v18.0/{ig_id}/media?fields=id,media_type,like_count,comments_count,permalink,timestamp&limit={LIMITE_POSTS}&access_token={META_TOKEN}"
-        try:
-            res_ig = requests.get(url_ig).json()
-            if 'data' in res_ig:
-                for post in res_ig['data']:
-                    post_id = post.get('id')
-                    link = post.get('permalink', 'N/A')
-                    likes_actuales = post.get('like_count', 0)
-                    comentarios_actuales = post.get('comments_count', 0)
-                    fecha_post = post.get('timestamp', '')[:10]
-                    tipo = post.get('media_type', 'N/A')
-                    
-                    # NUEVA LÓGICA DE VISUALIZACIONES IG (v22.0)
-                    views = 0
-                    try:
-                        if tipo == 'VIDEO':
-                            url_views = f"https://graph.facebook.com/v18.0/{post_id}/insights?metric=views&access_token={META_TOKEN}"
-                        else:
-                            url_views = f"https://graph.facebook.com/v18.0/{post_id}/insights?metric=reach&access_token={META_TOKEN}"
-                            
-                        res_views = requests.get(url_views).json()
-                        
-                        if 'data' in res_views and len(res_views['data']) > 0:
-                            views = res_views['data'][0]['values'][0]['value']
-                    except Exception as e:
-                        print(f"⚠️ Error extrayendo métrica de {tipo}: {str(e)}")
-
-                    es_nuevo = (fecha_post == fecha_hoy)
-                    incremento = "🌟 PUBLICACIÓN NUEVA" if es_nuevo else ""
-                    guardar = es_nuevo
-
-                    if not es_nuevo:
-                        if link in historial_links:
-                            diff_likes = likes_actuales - historial_links[link]['likes']
-                            diff_comentarios = comentarios_actuales - historial_links[link]['comentarios']
-                            if diff_likes > 0 or diff_comentarios > 0:
-                                incremento = f"📈 INCREMENTO: +{diff_likes} Likes, +{diff_comentarios} Comentarios"
-                                guardar = True
-                        else:
-                            incremento = "Registro Base (Para comparar mañana)"
-                            guardar = True
-
-                    if guardar:
-                        filas_a_guardar.append([fecha_hoy, "Instagram", seguidores_ig, fecha_post, tipo, likes_actuales, comentarios_actuales, views, incremento, link])
         except Exception as e:
-            print(f"❌ Error leyendo Instagram: {str(e)}")
+            print(f"⚠️ Error obteniendo seguidores: {str(e)}")
 
-        # 4. ANALIZAR FACEBOOK
-        url_fb = f"https://graph.facebook.com/v18.0/{fb_id}/posts?fields=id,message,permalink_url,likes.summary(true),comments.summary(true),created_time&limit={LIMITE_POSTS}&access_token={META_TOKEN}"
-        try:
-            res_fb = requests.get(url_fb).json()
-            if 'data' in res_fb:
-                for post in res_fb['data']:
-                    post_id = post.get('id')
-                    link = post.get('permalink_url', 'N/A')
-                    likes_actuales = post.get('likes', {}).get('summary', {}).get('total_count', 0)
-                    comentarios_actuales = post.get('comments', {}).get('summary', {}).get('total_count', 0)
-                    fecha_post = post.get('created_time', '')[:10]
-                    mensaje = post.get('message', 'Sin texto')[:30] + "..."
+        # 3. ANALIZAR INSTAGRAM (SIN LÍMITE DE PUBLICACIONES)
+        url_ig = f"https://graph.facebook.com/v22.0/{ig_id}/media?fields=id,media_type,like_count,comments_count,permalink,timestamp&limit=50&access_token={META_TOKEN}"
+        posts_ig = obtener_todas_las_paginas(url_ig)
+        print(f"📸 Instagram: {len(posts_ig)} publicaciones totales revisadas.")
 
-                    # MOTOR DE VISUALIZACIONES FB
-                    views = 0
-                    try:
-                        url_views_fb = f"https://graph.facebook.com/v18.0/{post_id}/insights/post_impressions?access_token={META_TOKEN}"
-                        res_views_fb = requests.get(url_views_fb).json()
-                        if 'data' in res_views_fb and len(res_views_fb['data']) > 0:
-                            views = res_views_fb['data'][0]['values'][0]['value']
-                    except: pass
+        for post in posts_ig:
+            post_id = post.get('id')
+            link = post.get('permalink', 'N/A').strip()
+            likes_actuales = int(post.get('like_count', 0))
+            comentarios_actuales = int(post.get('comments_count', 0))
+            fecha_post = post.get('timestamp', '')[:10]
+            tipo = post.get('media_type', 'N/A')
+            
+            es_nuevo_en_sheet = (link not in historial_links)
+            es_publicado_hoy = (fecha_post == fecha_hoy)
+            
+            diff_likes = 0
+            diff_comentarios = 0
+            if not es_nuevo_en_sheet:
+                diff_likes = likes_actuales - historial_links[link]['likes']
+                diff_comentarios = comentarios_actuales - historial_links[link]['comentarios']
 
-                    es_nuevo = (fecha_post == fecha_hoy)
-                    incremento = "🌟 PUBLICACIÓN NUEVA" if es_nuevo else ""
-                    guardar = es_nuevo
+            guardar = False
+            incremento = ""
 
-                    if not es_nuevo:
-                        if link in historial_links:
-                            diff_likes = likes_actuales - historial_links[link]['likes']
-                            diff_comentarios = comentarios_actuales - historial_links[link]['comentarios']
-                            if diff_likes > 0 or diff_comentarios > 0:
-                                incremento = f"📈 INCREMENTO: +{diff_likes} Likes, +{diff_comentarios} Comentarios"
-                                guardar = True
-                        else:
-                            incremento = "Registro Base (Para comparar mañana)"
-                            guardar = True
+            if es_publicado_hoy and es_nuevo_en_sheet:
+                incremento = "🌟 PUBLICACIÓN NUEVA"
+                guardar = True
+            elif es_nuevo_en_sheet:
+                incremento = "Registro Base Histórico"
+                guardar = True
+            elif diff_likes > 0 or diff_comentarios > 0:
+                incremento = f"📈 INCREMENTO: +{max(0, diff_likes)} Likes, +{max(0, diff_comentarios)} Comentarios"
+                guardar = True
 
-                    if guardar:
-                        filas_a_guardar.append([fecha_hoy, "Facebook", seguidores_fb, fecha_post, mensaje, likes_actuales, comentarios_actuales, views, incremento, link])
-        except Exception as e:
-            print(f"❌ Error leyendo Facebook: {str(e)}")
+            # Solo consulta insights de visualizaciones si la fila se va a guardar (ahorra peticiones a la API)
+            if guardar:
+                views = 0
+                try:
+                    if tipo == 'VIDEO':
+                        url_views = f"https://graph.facebook.com/v22.0/{post_id}/insights?metric=views&access_token={META_TOKEN}"
+                    else:
+                        url_views = f"https://graph.facebook.com/v22.0/{post_id}/insights?metric=reach&access_token={META_TOKEN}"
+                    res_views = requests.get(url_views).json()
+                    if 'data' in res_views and len(res_views['data']) > 0:
+                        views = res_views['data'][0]['values'][0]['value']
+                except Exception:
+                    pass
 
-        # 5. GUARDAR EN EXCEL (Corregido para insertar en bloque)
+                filas_a_guardar.append([
+                    fecha_hoy, "Instagram", seguidores_ig, fecha_post, tipo, 
+                    likes_actuales, comentarios_actuales, views, incremento, link
+                ])
+
+        # 4. ANALIZAR FACEBOOK (SIN LÍMITE DE PUBLICACIONES)
+        url_fb = f"https://graph.facebook.com/v22.0/{fb_id}/posts?fields=id,message,permalink_url,likes.summary(true),comments.summary(true),created_time&limit=50&access_token={META_TOKEN}"
+        posts_fb = obtener_todas_las_paginas(url_fb)
+        print(f"📘 Facebook: {len(posts_fb)} publicaciones totales revisadas.")
+
+        for post in posts_fb:
+            post_id = post.get('id')
+            link = post.get('permalink_url', 'N/A').strip()
+            likes_actuales = int(post.get('likes', {}).get('summary', {}).get('total_count', 0))
+            comentarios_actuales = int(post.get('comments', {}).get('summary', {}).get('total_count', 0))
+            fecha_post = post.get('created_time', '')[:10]
+            mensaje = (post.get('message') or 'Sin texto')[:30] + "..."
+
+            es_nuevo_en_sheet = (link not in historial_links)
+            es_publicado_hoy = (fecha_post == fecha_hoy)
+
+            diff_likes = 0
+            diff_comentarios = 0
+            if not es_nuevo_en_sheet:
+                diff_likes = likes_actuales - historial_links[link]['likes']
+                diff_comentarios = comentarios_actuales - historial_links[link]['comentarios']
+
+            guardar = False
+            incremento = ""
+
+            if es_publicado_hoy and es_nuevo_en_sheet:
+                incremento = "🌟 PUBLICACIÓN NUEVA"
+                guardar = True
+            elif es_nuevo_en_sheet:
+                incremento = "Registro Base Histórico"
+                guardar = True
+            elif diff_likes > 0 or diff_comentarios > 0:
+                incremento = f"📈 INCREMENTO: +{max(0, diff_likes)} Likes, +{max(0, diff_comentarios)} Comentarios"
+                guardar = True
+
+            if guardar:
+                views = 0
+                try:
+                    url_views_fb = f"https://graph.facebook.com/v22.0/{post_id}/insights/post_impressions?access_token={META_TOKEN}"
+                    res_views_fb = requests.get(url_views_fb).json()
+                    if 'data' in res_views_fb and len(res_views_fb['data']) > 0:
+                        views = res_views_fb['data'][0]['values'][0]['value']
+                except Exception:
+                    pass
+
+                filas_a_guardar.append([
+                    fecha_hoy, "Facebook", seguidores_fb, fecha_post, mensaje, 
+                    likes_actuales, comentarios_actuales, views, incremento, link
+                ])
+
+        # 5. GUARDAR EN GOOGLE SHEETS EN BLOQUE
         if filas_a_guardar:
             try:
                 hoja.append_rows(filas_a_guardar)
@@ -157,7 +205,7 @@ def procesar_clientes():
             except Exception as e:
                 print(f"❌ Error guardando filas en Google Sheets: {str(e)}")
         else:
-            print(f"😴 No hubo interacciones nuevas hoy para {cliente}")
+            print(f"😴 No hubo publicaciones nuevas ni incrementos en todo el historial de {cliente}")
 
 if __name__ == "__main__":
     procesar_clientes()
