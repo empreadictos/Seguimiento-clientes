@@ -23,7 +23,7 @@ CLIENTES = [
     {
         "nombre": "Espacio Macala",
         "ig_id": "17841477438562593",
-        "ig_username_esperado": "espaciomacala",
+        "ig_username_esperado": "espacio_macala",
         "fb_id": "957947710741211",
         "fb_name_esperado": "espaciomacala",
     },
