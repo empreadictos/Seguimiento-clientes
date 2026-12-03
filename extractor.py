@@ -1,6 +1,6 @@
 import os
 import json
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 import requests
 import gspread
 from google.oauth2.service_account import Credentials
@@ -11,17 +11,17 @@ GOOGLE_CREDS_JSON = os.environ.get("GOOGLE_CREDENTIALS")
 SHEET_NAME = "Resultados clientes EMPREADICTOS"
 API_VERSION = "v22.0"
 
-# Verifica que estos IDs sean exactamente los que ya tenías en tu script actual
+# IDs verificados por cliente
 CLIENTES = [
     {
         "nombre": "Naty Torrente",
-        "ig_id": "17841477438562593",
-        "fb_id": "1520359784483889",
+        "ig_id": "17841400527891627",
+        "fb_id": "957947710741211",
     },
     {
         "nombre": "Espacio Macala",
-        "ig_id": "17841400527891627",
-        "fb_id": "957947710741211",
+        "ig_id": "17841477438562593",
+        "fb_id": "1520359784483889",
     },
     {
         "nombre": "Empreadictos",
@@ -43,7 +43,7 @@ def conectar_sheets():
 
 
 def obtener_page_token(fb_id, user_token):
-    """Obtiene el Page Access Token específico de cada página desde el System User Token."""
+    """Obtiene el Page Access Token específico de cada página desde el User/System Token."""
     url = f"https://graph.facebook.com/{API_VERSION}/{fb_id}"
     params = {"fields": "access_token", "access_token": user_token}
     try:
@@ -70,7 +70,7 @@ def obtener_todas_las_paginas(url, params):
             break
         resultados.extend(resp.get("data", []))
         next_url = resp.get("paging", {}).get("next")
-        next_params = {}  # La URL 'next' de Meta ya incluye todos los parámetros y el token
+        next_params = {}
     return resultados
 
 
@@ -101,27 +101,40 @@ def obtener_vistas_ig(media_id, media_type, token):
 
 
 def cargar_memoria_historica(sheet):
-    """Lee el último estado registrado por cada publicación para detectar incrementos reales."""
+    """
+    Lee el historial existente respetando el orden exacto A:J de la hoja:
+    A (0): Fecha
+    B (1): Red social
+    C (2): seguidores
+    D (3): Fecha de publicación
+    E (4): Formato
+    F (5): likes
+    G (6): comentarios
+    H (7): visualizaciones
+    I (8): Estado / Novedad
+    J (9): Link publicación
+    """
     registros = sheet.get_all_values()
     memoria = {}
     if len(registros) <= 1:
         return memoria
 
     for fila in registros[1:]:
-        if len(fila) < 9:
+        if len(fila) < 8:
             continue
         red = fila[1].strip()
-        post_id = fila[3].strip()
-        if not post_id:
+        link = fila[9].strip() if len(fila) > 9 else ""
+        clave = link or f"{fila[3].strip()}_{fila[4].strip()}"
+        if not clave or clave == "_":
             continue
         try:
-            likes = int(float(fila[6] or 0))
-            comentarios = int(float(fila[7] or 0))
-            vistas = int(float(fila[8] or 0))
+            likes = int(float(fila[5] or 0))
+            comentarios = int(float(fila[6] or 0))
+            vistas = int(float(fila[7] or 0))
         except ValueError:
             likes, comentarios, vistas = 0, 0, 0
 
-        memoria[(red, post_id)] = {
+        memoria[(red, clave)] = {
             "likes": likes,
             "comentarios": comentarios,
             "vistas": vistas,
@@ -143,7 +156,7 @@ def procesar_cliente(spreadsheet, cliente, fecha_hoy):
     seguidores_ig = obtener_seguidores_ig(ig_id, META_TOKEN)
     url_ig = f"https://graph.facebook.com/{API_VERSION}/{ig_id}/media"
     params_ig = {
-        "fields": "id,caption,media_type,timestamp,like_count,comments_count,permalink",
+        "fields": "id,media_type,timestamp,like_count,comments_count,permalink",
         "limit": 100,
         "access_token": META_TOKEN,
     }
@@ -151,40 +164,49 @@ def procesar_cliente(spreadsheet, cliente, fecha_hoy):
     print(f"📸 Instagram: {len(posts_ig)} publicaciones totales revisadas.")
 
     for post in posts_ig:
-        post_id = post.get("id", "")
         fecha_post = post.get("timestamp", "")[:10]
         tipo = post.get("media_type", "POST")
         likes = int(post.get("like_count", 0))
         comentarios = int(post.get("comments_count", 0))
-        vistas = obtener_vistas_ig(post_id, tipo, META_TOKEN)
-        caption = (post.get("caption") or "").replace("\n", " ")[:120]
+        vistas = obtener_vistas_ig(post.get("id", ""), tipo, META_TOKEN)
+        link = post.get("permalink", "")
+        clave = link or f"{fecha_post}_{tipo}"
 
-        previo = memoria.get(("Instagram", post_id))
-        if (
-            previo is None
-            or likes != previo["likes"]
+        previo = memoria.get(("Instagram", clave))
+        if previo is None:
+            estado = "🌟 PUBLICACIÓN NUEVA" if fecha_post == fecha_hoy else "Registro Base Histórico"
+        elif (
+            likes != previo["likes"]
             or comentarios != previo["comentarios"]
             or vistas != previo["vistas"]
         ):
-            nuevas_filas.append([
-                fecha_hoy,
-                "Instagram",
-                seguidores_ig,
-                post_id,
-                fecha_post,
-                tipo,
-                likes,
-                comentarios,
-                vistas,
-                caption,
-            ])
+            d_likes = likes - previo["likes"]
+            d_com = comentarios - previo["comentarios"]
+            estado = f"📈 INCREMENTO: +{d_likes} Likes, +{d_com} Comentarios"
+        else:
+            continue
+
+        # Orden exacto A:J:
+        # [Fecha, Red social, seguidores, Fecha de publicación, Formato, likes, comentarios, visualizaciones, Estado, Link publicación]
+        nuevas_filas.append([
+            fecha_hoy,
+            "Instagram",
+            seguidores_ig,
+            fecha_post,
+            tipo,
+            likes,
+            comentarios,
+            vistas,
+            estado,
+            link,
+        ])
 
     # 2. FACEBOOK (con Page Access Token dinámico)
     page_token = obtener_page_token(fb_id, META_TOKEN)
     seguidores_fb = obtener_seguidores_fb(fb_id, page_token)
     url_fb = f"https://graph.facebook.com/{API_VERSION}/{fb_id}/posts"
     params_fb = {
-        "fields": "id,message,created_time,likes.summary(true),comments.summary(true)",
+        "fields": "id,created_time,permalink_url,likes.summary(true),comments.summary(true)",
         "limit": 100,
         "access_token": page_token,
     }
@@ -192,30 +214,36 @@ def procesar_cliente(spreadsheet, cliente, fecha_hoy):
     print(f"📘 Facebook: {len(posts_fb)} publicaciones totales revisadas.")
 
     for post in posts_fb:
-        post_id = post.get("id", "")
         fecha_post = post.get("created_time", "")[:10]
+        tipo = "POST"
         likes = int(post.get("likes", {}).get("summary", {}).get("total_count", 0))
         comentarios = int(post.get("comments", {}).get("summary", {}).get("total_count", 0))
-        mensaje = (post.get("message") or "").replace("\n", " ")[:120]
+        vistas = 0
+        link = post.get("permalink_url", "")
+        clave = link or f"{fecha_post}_{post.get('id', '')}"
 
-        previo = memoria.get(("Facebook", post_id))
-        if (
-            previo is None
-            or likes != previo["likes"]
-            or comentarios != previo["comentarios"]
-        ):
-            nuevas_filas.append([
-                fecha_hoy,
-                "Facebook",
-                seguidores_fb,
-                post_id,
-                fecha_post,
-                "POST",
-                likes,
-                comentarios,
-                0,
-                mensaje,
-            ])
+        previo = memoria.get(("Facebook", clave))
+        if previo is None:
+            estado = "🌟 PUBLICACIÓN NUEVA" if fecha_post == fecha_hoy else "Registro Base Histórico"
+        elif likes != previo["likes"] or comentarios != previo["comentarios"]:
+            d_likes = likes - previo["likes"]
+            d_com = comentarios - previo["comentarios"]
+            estado = f"📈 INCREMENTO: +{d_likes} Likes, +{d_com} Comentarios"
+        else:
+            continue
+
+        nuevas_filas.append([
+            fecha_hoy,
+            "Facebook",
+            seguidores_fb,
+            fecha_post,
+            tipo,
+            likes,
+            comentarios,
+            vistas,
+            estado,
+            link,
+        ])
 
     # 3. GUARDADO EN GOOGLE SHEETS
     if nuevas_filas:
@@ -228,7 +256,8 @@ def procesar_cliente(spreadsheet, cliente, fecha_hoy):
 def main():
     print("Conectando con Google Sheets para memoria histórica completa...")
     spreadsheet = conectar_sheets()
-    fecha_hoy = datetime.now().strftime("%Y-%m-%d")
+    zona_bogota = timezone(timedelta(hours=-5))
+    fecha_hoy = datetime.now(zona_bogota).strftime("%Y-%m-%d")
 
     for cliente in CLIENTES:
         procesar_cliente(spreadsheet, cliente, fecha_hoy)
