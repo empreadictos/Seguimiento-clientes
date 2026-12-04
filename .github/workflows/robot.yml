@@ -1,28 +1,27 @@
 name: Mi Robot Extractor
 
 on:
-  workflow_dispatch:
   schedule:
-    - cron: '0 13 * * *'
+    - cron: "0 13 * * *"   # 8:00 AM hora Bogotá (GMT-5) todos los días
+  workflow_dispatch:        # Te deja probarlo manual cuando quieras
 
 jobs:
-  ejecutar-script:
+  run-extractor:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Traer los archivos
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Instalar Python
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.10'
+          python-version: "3.11"
 
-      - name: Instalar herramientas
-        run: pip install -r requirements.txt
+      - name: Install dependencies
+        run: pip install requests gspread google-auth
 
-      - name: ¡Despertar al Robot!
+      - name: Run python extractor.py
         env:
-          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
           META_TOKEN: ${{ secrets.META_TOKEN }}
+          GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
         run: python extractor.py
